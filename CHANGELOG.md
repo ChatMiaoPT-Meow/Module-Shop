@@ -2,6 +2,16 @@
 
 遵循 [语义化版本](https://semver.org/lang/zh-CN/)。模组版本与 API 版本独立维护（当前 API `1.5.0`）。
 
+## [1.8.5]
+
+构建产物：`Module-Shop-1.8.5-for-NeoForge-1.21.1.jar` 与 `module_shop-1.8.5-api.jar`；PATCH 修复，向后兼容旧存档 / 配置 / 附属模组，保留历史全部版本 jar。
+
+### 修复
+
+- **修复多模组（含 `ImmediatelyFast` / 渲染与光影模组）环境下商店界面内物品图标与 3D 人物模型闪烁**：
+  - 同步并加固 `SkiaFrame.restoreVanillaState()`：进入 Skija 前除冲刷当前 `GuiGraphics` 外，一并冲刷全局 `renderBuffers().bufferSource()` 与可能活跃的 `ImmediatelyFast` HUD 批处理缓冲；离开 Skija 后显式解除裁剪、强制对齐 Blaze3D `GlStateManager` 缓存与底层 GL 状态（混合、深度测试/写入/函数、颜色掩码、剔除、着色颜色）、重置 `clearDepth(1.0)` 并清深度缓冲、调用 `BufferUploader.reset()` 与 `Lighting.setupFor3DItems()`，杜绝缓存门控失配及 `z=0` 深度平面截断。
+  - 新增零依赖运行时兼容层 `ImmediatelyFastCompat`：`ItemOverlay.flush()` 在叠画 3D 物品与 `EntityPreview` 人物模型期间临时关闭 `ImmediatelyFast.runtimeConfig.fast_buffer_upload`（避开共享即时 VBO 的 `glBufferSubData` 原地覆写竞态）并在 `finally` 中立即恢复，零全局性能损失（支持 `-Dmodule_shop.compat.immediatelyfast=false` 对照开关）；每次自定义 3D 实体回调后立即刷出缓冲并执行 `SkiaFrame.restoreItemRenderState()`，避免实体/盔甲渲染器污染后续物品图标。
+
 ## [1.8.4]
 
 构建产物：`Module-Shop-1.8.4-for-NeoForge-1.21.1.jar` 与 `module_shop-1.8.4-api.jar`；PATCH 修复，向后兼容旧存档 / 配置 / 附属模组，保留历史全部版本 jar。
