@@ -2,6 +2,15 @@
 
 遵循 [语义化版本](https://semver.org/lang/zh-CN/)。模组版本与 API 版本独立维护（当前 API `1.5.0`）。
 
+## [1.8.6]
+
+构建产物：`Module-Shop-1.8.6-for-NeoForge-1.21.1.jar` 与 `module_shop-1.8.6-api.jar`。
+
+### 修复
+
+- 六个 Skija 容器界面的槽位、手持物品和提示框，以及商店与弹窗的后续提示框，绘制期间临时关闭 ImmediatelyFast 的 `fast_buffer_upload`，提交缓冲后恢复原值。
+- Skija 绘制异常时也复位原版状态，API 包补齐渲染兼容类。
+
 ## [1.8.5]
 
 构建产物：`Module-Shop-1.8.5-for-NeoForge-1.21.1.jar` 与 `module_shop-1.8.5-api.jar`；PATCH 修复，向后兼容旧存档 / 配置 / 附属模组，保留历史全部版本 jar。

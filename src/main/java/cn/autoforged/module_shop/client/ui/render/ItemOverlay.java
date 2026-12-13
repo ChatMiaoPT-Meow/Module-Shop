@@ -183,9 +183,12 @@ public final class ItemOverlay {
                             e.custom.accept(graphics, font);
                         } finally {
                             graphics.pose().popPose();
+                            try {
+                                ImmediatelyFastCompat.flushAfterVanillaOverlay(graphics);
+                            } finally {
+                                SkiaFrame.restoreItemRenderState();
+                            }
                         }
-                        ImmediatelyFastCompat.flushAfterVanillaOverlay(graphics);
-                        SkiaFrame.restoreItemRenderState();
                         continue;
                     }
                     float scale = e.size / 16.0F;
@@ -222,12 +225,23 @@ public final class ItemOverlay {
         return hovered;
     }
 
+    /** 在恢复上传开关之前提交原版绘制，包括提示框内由模组追加的物品。 */
+    public static void renderProtected(GuiGraphics graphics, Runnable draw) {
+        ImmediatelyFastCompat.runWithoutFastBufferUpload(() -> {
+            try {
+                draw.run();
+            } finally {
+                ImmediatelyFastCompat.flushAfterVanillaOverlay(graphics);
+            }
+        });
+    }
+
     /** 若有悬停物品则画原版 tooltip。应在所有层之后调用。 */
     public boolean renderTooltip(GuiGraphics graphics, Font font, int mouseX, int mouseY) {
         if (hovered.isEmpty()) {
             return false;
         }
-        graphics.renderTooltip(font, hovered, mouseX, mouseY);
+        renderProtected(graphics, () -> graphics.renderTooltip(font, hovered, mouseX, mouseY));
         return true;
     }
 }

@@ -16,7 +16,7 @@ import org.slf4j.Logger;
  *     <li><b>共享即时 VBO 的 {@code glBufferSubData} 覆写竞态</b>：ImmediatelyFast 默认开启
  *     {@code fast_buffer_upload}，把 {@code VertexBuffer} 上传由 {@code glBufferData}（驱动自动 VBO orphaning）
  *     改为原地 {@code glBufferSubData}。在 Skija 提交后再连续画几十个 3D 物品与玩家模型时，
- *     部分显卡/驱动会出现物品与人物随机闪烁。本类仅在 {@link ItemOverlay#flush} 极短窗口内临时关闭
+ *     部分显卡/驱动会出现物品与人物随机闪烁。本类仅在物品、容器和提示框绘制期间临时关闭
  *     {@code runtimeConfig.fast_buffer_upload}，结束后在 {@code finally} 中立即恢复，不影响游戏其余帧性能；
  *     同时 {@code MixinVertexBuffer} 在关闭分支仍会同步维护缓冲尺寸，无越界风险。</li>
  *     <li><b>未提交合批缓冲泄漏</b>：在进入 Skija 前与离开物品/人物层后，额外提交可能活跃的

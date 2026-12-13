@@ -100,18 +100,21 @@ public final class SkiaFrame {
             bridge.vanillaPass(preUi);
         }
         unitScale = scale;
-        bridge.drawFrame((canvas, frame) -> {
-            int base = canvas.getSaveCount();
-            canvas.save();
-            try {
-                canvas.scale(scale, scale);
-                painter.accept(canvas);
-            } finally {
-                // 无论绘制代码有没有配平 save/restore，都回到进入时的状态。
-                canvas.restoreToCount(base);
-            }
-        });
-        restoreVanillaState();
+        try {
+            bridge.drawFrame((canvas, frame) -> {
+                int base = canvas.getSaveCount();
+                canvas.save();
+                try {
+                    canvas.scale(scale, scale);
+                    painter.accept(canvas);
+                } finally {
+                    // 无论绘制代码有没有配平 save/restore，都回到进入时的状态。
+                    canvas.restoreToCount(base);
+                }
+            });
+        } finally {
+            restoreVanillaState();
+        }
     }
 
     /**
