@@ -951,4 +951,52 @@ class UpgradeRegressionTest {
         assertTrue(overlayCode.contains("SkiaFrame.restoreItemRenderState()"),
                 "ItemOverlay.flush 自定义 3D 实体回调后必须复位物品渲染状态");
     }
+
+    @Test
+    void nestedUploadsRestoreOnlyAtOuterExit() throws Exception {
+        var method = Class.forName("cn.autoforged.module_shop.client.ui.render.ImmediatelyFastCompat")
+                .getDeclaredMethod("runWithFlagDisabled", Object.class, java.lang.reflect.Field.class, Runnable.class);
+        method.setAccessible(true);
+        var run = java.lang.invoke.MethodHandles.lookup().unreflect(method);
+        var cfg = new FakeIfRuntimeConfig();
+        var flag = FakeIfRuntimeConfig.class.getField("fast_buffer_upload");
+        java.util.function.Consumer<Runnable> guarded = action -> {
+            try {
+                run.invoke(cfg, flag, action);
+            } catch (RuntimeException | Error e) {
+                throw e;
+            } catch (Throwable e) {
+                throw new AssertionError(e);
+            }
+        };
+        guarded.accept(() -> {
+            assertFalse(cfg.fast_buffer_upload);
+            guarded.accept(() -> assertFalse(cfg.fast_buffer_upload));
+            assertFalse(cfg.fast_buffer_upload);
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () ->
+                    guarded.accept(() -> {
+                        assertFalse(cfg.fast_buffer_upload);
+                        throw new IllegalStateException();
+                    }));
+            assertFalse(cfg.fast_buffer_upload);
+        });
+        assertTrue(cfg.fast_buffer_upload);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () ->
+                guarded.accept(() -> guarded.accept(() -> { throw new IllegalStateException(); })));
+        assertTrue(cfg.fast_buffer_upload);
+    }
+
+    @Test
+    void skiaContainersProtectSlotsAndTooltips() throws Exception {
+        Path dir = Path.of("src/main/java/cn/autoforged/module_shop/client/screen");
+        String helper = Files.readString(dir.resolve("SkiaContainerBackground.java"));
+        assertTrue(helper.contains("if (painter.usesSkiaBackground())") && helper.contains("ItemOverlay.renderProtected(g, draw)"));
+        for (String name : java.util.List.of("BatchAddScreen", "DepositScreen", "GrantScreen",
+                "RedeemRewardEditorScreen", "ScheduleRewardItemsScreen", "ShippingBinScreen")) {
+            String code = Files.readString(dir.resolve(name + ".java"));
+            assertTrue(code.contains("SkiaContainerBackground.renderProtected(this, g, () -> renderContainer("), name);
+            int body = code.indexOf("private void renderContainer(");
+            assertTrue(body >= 0 && code.indexOf("super.render(", body) > body, name);
+        }
+    }
 }
