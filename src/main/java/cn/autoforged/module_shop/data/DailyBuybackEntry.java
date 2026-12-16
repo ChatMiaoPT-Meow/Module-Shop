@@ -16,6 +16,17 @@ public final class DailyBuybackEntry {
     public int sold;
     /** 需求 6/9：该物品当日的可收购数量上限。 */
     public int limit = 1;
+    /**
+     * 生成这条报价的收购池条目的稳定 ID（{@link ConfiguredOffer#entryId}，需求 2.1）。
+     * 只在非空时写入存档键 {@code sourceOfferId}。
+     */
+    public String sourceOfferId = "";
+    /** 下发快照时它在服务端 account 列表里的原始下标（不存档；客户端据此回传 serverIndex）。 */
+    public transient int serverIndex = -1;
+    /** 仅客户端：访问策略判定为 LOCKED（未解锁），界面画锁标并拦截点击。 */
+    public transient boolean accessLocked;
+    /** 仅客户端：锁定原因的 JSON 文本（由 AccessFilters.parseLockReason 还原）。 */
+    public transient String lockReason = "";
 
     public DailyBuybackEntry() {
     }
@@ -54,6 +65,9 @@ public final class DailyBuybackEntry {
         tag.putString("rarity", rarity.id());
         tag.putInt("sold", sold);
         tag.putInt("limit", limit);
+        if (!EntryIds.isBlank(sourceOfferId)) {
+            tag.putString("sourceOfferId", sourceOfferId);
+        }
         return tag;
     }
 
@@ -65,6 +79,8 @@ public final class DailyBuybackEntry {
         entry.sold = tag.getInt("sold");
         entry.limit = tag.contains("limit") ? tag.getInt("limit")
                 : cn.autoforged.module_shop.Config.INSTANCE.buybackCapacity.get();
+        // 旧存档没有 sourceOfferId：读成空串（按物品回查池条目）。
+        entry.sourceOfferId = tag.getString("sourceOfferId");
         return entry;
     }
 }

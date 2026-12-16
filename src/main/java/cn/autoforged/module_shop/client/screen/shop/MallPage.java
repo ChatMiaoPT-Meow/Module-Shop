@@ -87,6 +87,19 @@ public final class MallPage implements ShopPage {
         return Component.translatable(key, args).getString();
     }
 
+    /**
+     * 锁定商品的悬浮提示：优先用服务端下发的锁定原因（JSON），
+     * 解析失败或为空时回退到通用文案（与 1.21.1 的 PageKit 行为一致）。
+     */
+    private static Component lockTip(String lockReasonJson) {
+        Component parsed = cn.autoforged.module_shop.shop.AccessFilters.parseLockReason(lockReasonJson, null);
+        if (parsed != null) {
+            return parsed;
+        }
+        return Component.translatableWithFallback("gui.module_shop.v2.locked_reason",
+                "你还不满足这件商品的解锁条件");
+    }
+
     private static List<ClientShopData.MallView> applyClientFilters(List<ClientShopData.MallView> base) {
         if (!onlyStock && !affordable) {
             return base;
@@ -307,10 +320,20 @@ public final class MallPage implements ShopPage {
             ClientShopData.MallView v = shown.get(row);
             float cy = ry + V2.ROW / 2;
             boolean sold = v.soldOut();
+            // 锁定商品：列表视图同样显示锁定原因
+            if (v.accessLocked && hover > 0.5F) {
+                f.host().textTooltip(lockTip(v.lockReason));
+            }
             Draw.fill(cv, cols[0][0] - 5, ry + 3, 1.5F, V2.ROW - 6, 0.75F, IOStyle.rarity(v.rarity));
             f.host().items().add(v.stack, cols[0][0], ry + (V2.ROW - V2.ICON) / 2, V2.ICON, true);
             String name = cn.autoforged.module_shop.client.ui.ItemNames.display(v.stack);
-            V2.text(cv, name, V2.FS, sold ? IOStyle.TEXT_3 : IOStyle.TEXT, cols[1][0], cy, cols[1][1], Text.Align.LEFT);
+            // 访问策略：LOCKED 条目名称变红并标注「未解锁」（购买仍由服务端终审拦截）。
+            if (v.accessLocked) {
+                name = name + " · " + tr("gui.module_shop.v2.locked");
+            }
+            V2.text(cv, name, V2.FS,
+                    v.accessLocked ? IOStyle.RED : (sold ? IOStyle.TEXT_3 : IOStyle.TEXT),
+                    cols[1][0], cy, cols[1][1], Text.Align.LEFT);
             V2.text(cv, ShopScreen.mallModName(v.namespace()), V2.FS_S, IOStyle.TEXT_3, cols[2][0], cy, cols[2][1],
                     Text.Align.LEFT);
             boolean fav = MallFavorites.contains(ShopScreen.mallItemId(v));
@@ -349,6 +372,10 @@ public final class MallPage implements ShopPage {
         GRID.render(c, f.host().items(), f.mouseX(), f.mouseY(), f.dtMs(), shown.size(), (cv, card, cx, cy, cw, ch, hover) -> {
             ClientShopData.MallView v = shown.get(card);
             boolean sold = v.soldOut();
+            // 锁定商品：鼠标悬停时显示锁定原因（与 1.21.1 一致；reason 由服务端下发 JSON，失败回退通用文案）
+            if (v.accessLocked && hover > 0.5F) {
+                f.host().textTooltip(lockTip(v.lockReason));
+            }
             int rc = IOStyle.rarity(v.rarity);
             boolean fav = MallFavorites.contains(ShopScreen.mallItemId(v));
             CardGrid.cardBg(cv, cx, cy, cw, ch, hover, rc, fav && !sold, sold);
@@ -359,10 +386,13 @@ public final class MallPage implements ShopPage {
             CardGrid.star(cv, starCx, starCy, starHover ? 3.8F : 3.2F, fav, fav ? IOStyle.ORANGE : (starHover ? IOStyle.TEXT : IOStyle.TEXT_3));
             GRID.hitZone(card, "star", cx + 1, cy + 1, 13, 13);
 
-            String stockStr = sold
-                    ? (v.permanentLimit ? tr("gui.module_shop.mall.permanent_sold_out") : tr("gui.module_shop.v2.sold_out"))
-                    : (v.unlimited() ? "∞" : (v.permanentLimit ? tr("gui.module_shop.mall.permanent_short", V2.money(v.stock)) : V2.money(v.stock)));
-            V2.text(cv, stockStr, V2.FS_XS, sold ? IOStyle.RED : IOStyle.TEXT_3,
+            String stockStr = v.accessLocked
+                    ? tr("gui.module_shop.v2.locked")
+                    : (sold
+                            ? (v.permanentLimit ? tr("gui.module_shop.mall.permanent_sold_out") : tr("gui.module_shop.v2.sold_out"))
+                            : (v.unlimited() ? "∞" : (v.permanentLimit ? tr("gui.module_shop.mall.permanent_short", V2.money(v.stock)) : V2.money(v.stock))));
+            V2.text(cv, stockStr, V2.FS_XS,
+                    v.accessLocked ? IOStyle.RED : (sold ? IOStyle.RED : IOStyle.TEXT_3),
                     cx + 15.0F, cy + 7.0F, cw - 19.0F, Text.Align.RIGHT);
 
             float iconSize = 16.0F;
@@ -500,15 +530,17 @@ public final class MallPage implements ShopPage {
                 }
                 return true;
             }
+            // 锁定条目：点击静默失效（不发音效、不发请求），信息只由悬浮提示给出（与 1.21.1 一致）。
             if (button == 1) {
-                if (!v.soldOut()) {
+                if (!v.soldOut() && !v.accessLocked) {
                     extra.putString("pay_channel", PriceDisplay.resolveBuyChannel(v.resolvePriceSpec(), 1));
                     ClickSound.play();
                     f.host().action("mall_buy_many", extra);
                 }
                 return true;
             }
-            if (button == 0 && !v.soldOut() && ("buy".equals(hit.button()) || hit.button() == null)) {
+            if (button == 0 && !v.soldOut() && !v.accessLocked
+                    && ("buy".equals(hit.button()) || hit.button() == null)) {
                 extra.putString("pay_channel", PriceDisplay.resolveBuyChannel(v.resolvePriceSpec(), 1));
                 ClickSound.play();
                 f.host().action("mall_buy", extra);
@@ -543,15 +575,16 @@ public final class MallPage implements ShopPage {
             }
             return true;
         }
+        // 锁定条目：列表视图同样点击静默失效（信息由悬浮提示给出）。
         if (button == 1) {
-            if (!v.soldOut()) {
+            if (!v.soldOut() && !v.accessLocked) {
                 extra.putString("pay_channel", PriceDisplay.resolveBuyChannel(v.resolvePriceSpec(), 1));
                 ClickSound.play();
                 f.host().action("mall_buy_many", extra);
             }
             return true;
         }
-        if (button == 0 && "buy".equals(hit.button())) {
+        if (button == 0 && "buy".equals(hit.button()) && !v.accessLocked) {
             extra.putString("pay_channel", PriceDisplay.resolveBuyChannel(v.resolvePriceSpec(), 1));
             ClickSound.play();
             f.host().action("mall_buy", extra);

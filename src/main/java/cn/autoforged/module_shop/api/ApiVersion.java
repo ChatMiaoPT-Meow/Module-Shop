@@ -23,8 +23,17 @@ package cn.autoforged.module_shop.api;
  * 万一附属仍和新版本不兼容（例如它用了上面以外的类），商店会停用该附属页面并打开它的回退界面，不会崩溃。
  */
 public final class ApiVersion {
-    /** 当前 API 版本（语义化版本）。 */
-    public static final String API_VERSION = "1.5.0";
+    /**
+     * 当前 API 版本（语义化版本）。
+     *
+     * <p>1.7.0 已具备：商品目录 API + 稳定 {@code entryId}、访问策略（注册 + 快照锁标 + 购买终审 + 抽卡过滤）、
+     * 目录变化事件、管理员鉴权 API、{@code AdminExtensions} 扩展点、客户端锁标。
+     *
+     * <p>尚未与 1.21.1 对齐（不影响本版本声明的能力）：{@code ShopItemView.entryId}、
+     * 模板 {@code entry_id}、客户端 {@code serverIndex} 寻址（因此每日列表暂不剥离 HIDDEN）、
+     * 管理面板对 {@code AdminExtensions} 页面的渲染。
+     */
+    public static final String API_VERSION = "1.7.0";
     /** 主版本号：外部可用它做依赖检查。 */
     public static final int API_MAJOR = 1;
     /**
@@ -35,7 +44,7 @@ public final class ApiVersion {
      * {@link cn.autoforged.module_shop.api.view.CurrencyTierView} 及 {@link EconomyApi} / {@link RewardApi} /
      * {@link cn.autoforged.module_shop.api.client.AddonPageHost} 实体货币与附属默认货币扩展）。
      */
-    public static final int API_MINOR = 5;
+    public static final int API_MINOR = 7;
 
     private ApiVersion() {
     }

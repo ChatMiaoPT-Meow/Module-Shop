@@ -3,6 +3,10 @@ package cn.autoforged.module_shop.shop;
 import cn.autoforged.module_shop.Config;
 import cn.autoforged.module_shop.ModuleShopMod;
 import cn.autoforged.module_shop.admin.AdminEditType;
+import cn.autoforged.module_shop.api.access.AccessDecision;
+import cn.autoforged.module_shop.api.access.AccessState;
+import cn.autoforged.module_shop.api.access.ShopAccessRegistry;
+import cn.autoforged.module_shop.api.catalog.ShopScope;
 import cn.autoforged.module_shop.config.ShopTemplateStore;
 import cn.autoforged.module_shop.config.TemplateTransferManager;
 import cn.autoforged.module_shop.data.ActivityDay;
@@ -155,7 +159,11 @@ public final class ShopManager {
         sendSpecial(player, "admin_auth_prompt", out);
     }
 
-    private static boolean requireUnlockedAdmin(@Nullable ServerPlayer player) {
+    /**
+     * 管理员编辑前的守卫：不满足条件会给玩家发提示（并弹出密码框），然后返回 {@code false}。
+     * 对附属模组开放（{@code ModuleShopApi.adminAuth().requireUnlockedAdmin}），规则只此一份。
+     */
+    public static boolean requireUnlockedAdmin(@Nullable ServerPlayer player) {
         if (player == null || !player.hasPermissions(2)) {
             return false;
         }
@@ -604,7 +612,8 @@ public final class ShopManager {
             Rarity rarity = rollRarity(random, usable.isEmpty() ? available : usable, data.shopWeights);
             List<ConfiguredOffer> candidates = new ArrayList<>();
             for (ConfiguredOffer offer : data.shopPool) {
-                if (offer.rarity == rarity && !offer.stack.isEmpty()) {
+                if (offer.rarity == rarity && !offer.stack.isEmpty()
+                        && !hiddenFor(player, ShopScope.DAILY_SHOP, offer)) {
                     candidates.add(offer);
                 }
             }
@@ -626,11 +635,13 @@ public final class ShopManager {
             DailyShopEntry entry = new DailyShopEntry(picked.stack.copy(), picked.resolvePriceSpec(), picked.rarity);
             // 需求 7/11：每个物品各自的购买上限来自管理员配置的数量。
             entry.limit = Math.max(1, picked.amountOr(picked.rarity.purchaseLimit()));
+            // 稳定 ID：记录来源条目的稳定 ID，购买终审与访问策略都按它查（空 = 旧池数据，按物品回查）。
+            entry.sourceOfferId = picked.entryId == null ? "" : picked.entryId;
             account.dailyShop.add(entry);
         }
         // 需求 8：保底品质不足时补足（优先替换普通项）。条目数设成 0 = 当天不生成，保底也不补。
         if (slots > 0) {
-            applyShopGuarantee(random, account.dailyShop, data.shopPool, data.shopGuarantee);
+            applyShopGuarantee(player, random, account.dailyShop, data.shopPool, data.shopGuarantee);
         }
     }
 
@@ -679,11 +690,13 @@ public final class ShopManager {
     private static DailyShopEntry shopEntryOf(ConfiguredOffer picked) {
         DailyShopEntry entry = new DailyShopEntry(picked.stack.copy(), picked.resolvePriceSpec(), picked.rarity);
         entry.limit = Math.max(1, picked.amountOr(picked.rarity.purchaseLimit()));
+        // 稳定 ID：记录来源条目的稳定 ID（空 = 旧池数据，按物品回查）。
+        entry.sourceOfferId = picked.entryId == null ? "" : picked.entryId;
         return entry;
     }
 
     /** 需求 8 保底：把不足的品质补足（优先替换普通项，其次追加，最多 12 张）。 */
-    private static void applyShopGuarantee(RandomSource random, List<DailyShopEntry> entries,
+    private static void applyShopGuarantee(ServerPlayer player, RandomSource random, List<DailyShopEntry> entries,
             List<ConfiguredOffer> pool, int[] guarantee) {
         Rarity[] order = {Rarity.RARE, Rarity.EPIC, Rarity.LEGENDARY};
         for (int i = 0; i < order.length && i < guarantee.length; i++) {
@@ -701,7 +714,8 @@ public final class ShopManager {
             while (have < need) {
                 List<ConfiguredOffer> candidates = new ArrayList<>();
                 for (ConfiguredOffer offer : pool) {
-                    if (offer.rarity == rarity && !offer.stack.isEmpty()) {
+                    if (offer.rarity == rarity && !offer.stack.isEmpty()
+                            && !hiddenFor(player, ShopScope.DAILY_SHOP, offer)) {
                         candidates.add(offer);
                     }
                 }
@@ -732,10 +746,12 @@ public final class ShopManager {
         DailyBuybackEntry entry = new DailyBuybackEntry(picked.stack.copy(), picked.resolvePriceSpec());
         entry.rarity = picked.rarity;
         entry.limit = Math.max(1, picked.amountOr(Config.INSTANCE.buybackCapacity.get()));
+        // 稳定 ID：收购终审与访问策略都按它查（空 = 旧池数据，按物品回查）。
+        entry.sourceOfferId = picked.entryId == null ? "" : picked.entryId;
         return entry;
     }
 
-    static void applyBuybackGuarantee(RandomSource random, List<DailyBuybackEntry> entries,
+    static void applyBuybackGuarantee(ServerPlayer player, RandomSource random, List<DailyBuybackEntry> entries,
             List<ConfiguredOffer> pool, int[] guarantee) {
         Rarity[] order = {Rarity.RARE, Rarity.EPIC, Rarity.LEGENDARY};
         for (int i = 0; i < order.length && i < guarantee.length; i++) {
@@ -754,6 +770,7 @@ public final class ShopManager {
                 List<ConfiguredOffer> candidates = new ArrayList<>();
                 for (ConfiguredOffer offer : pool) {
                     if (offer.rarity == rarity && !offer.stack.isEmpty()
+                            && !hiddenFor(player, ShopScope.DAILY_BUYBACK, offer)
                             && !containsBuybackStack(entries, offer.stack)) {
                         candidates.add(offer);
                     }
@@ -962,6 +979,9 @@ public final class ShopManager {
             if (CurrencySettlement.isBlockingBuybackAndShippingForSpec(offer.stack, offerSpec, regs, true)) {
                 continue;
             }
+            if (hiddenFor(player, ShopScope.DAILY_BUYBACK, offer)) {
+                continue;
+            }
             pool.add(offer);
         }
         List<ConfiguredOffer> eligiblePool = new ArrayList<>(pool);
@@ -987,7 +1007,7 @@ public final class ShopManager {
             account.dailyBuyback.add(buybackEntryOf(picked));
         }
         if (slots > 0) {
-            applyBuybackGuarantee(random, account.dailyBuyback, eligiblePool, data.buybackGuarantee);
+            applyBuybackGuarantee(player, random, account.dailyBuyback, eligiblePool, data.buybackGuarantee);
         }
     }
 
@@ -1312,12 +1332,35 @@ public final class ShopManager {
         sendSnapshot(player, tab, silent, false);
     }
 
+    /**
+     * 玩家的钱包 / 背包被改动后，**立即**给在线的他重推一次静默快照。
+     *
+     * <p>为什么必须有：客户端顶栏余额（{@code ClientShopData.balance}）只在收到快照时才更新，
+     * 而账单里的「当前余额」是客户端自己另外拉的（外壳最多 60 秒一次）。任何一条改钱的路径如果不推快照，
+     * 玩家就会看到「钱莫名其妙少了 / 多了」，以及「顶栏和账单两个地方的数字不一样」。
+     *
+     * <p>离线玩家不需要（下次登录 {@link #sendSnapshot} 会带上最新余额）；{@code silent=true}
+     * 保证只更新数据、不抢玩家当前界面。
+     */
+    public static void refreshOnline(MinecraftServer server, @Nullable UUID playerId) {
+        if (server == null || playerId == null) {
+            return;
+        }
+        ServerPlayer online = server.getPlayerList().getPlayer(playerId);
+        if (online != null) {
+            sendSnapshot(online, null, true);
+        }
+    }
+
     /** 已发给各在线玩家的购物城货架指纹：未变化时快照直接带 mallUnchanged=true，避免每次开商店/动钱重传上万件商品。 */
     private static final Map<UUID, Long> LAST_SENT_MALL_HASH = new java.util.concurrent.ConcurrentHashMap<>();
 
-    private static long mallViewHash(ShopSavedData data, UUID viewer, boolean personalStock) {
+    private static long mallViewHash(ShopSavedData data, ServerPlayer viewer, boolean personalStock) {
+        UUID viewerId = viewer.getUUID();
         long h = 1125899906842597L;
         h = 31L * h + (personalStock ? 1L : 0L);
+        // 访问策略指纹：策略/绑定变化（锁定或隐藏集合变了）必须重发，否则客户端会一直按旧的可见性渲染。
+        h = 31L * h + ShopAccessRegistry.viewFingerprint(viewer, ShopScope.MALL);
         h = 31L * h + data.mallPool.size();
         for (MallItem item : data.mallPool) {
             h = 31L * h + System.identityHashCode(item);
@@ -1330,7 +1373,7 @@ public final class ShopManager {
             h = 31L * h + (item.permanentLimit ? 1L : 0L);
             h = 31L * h + item.resolvePriceSpec().hashCode();
             if (personalStock || item.permanentLimit) {
-                h = 31L * h + item.remainingFor(viewer);
+                h = 31L * h + item.remainingFor(viewerId);
             }
         }
         return h == 0L ? 1L : h;
@@ -1385,6 +1428,9 @@ public final class ShopManager {
         tag.put("onlinePlayers", online);
 
         ListTag daily = new ListTag();
+        // 访问策略：每日列表**不剥离** HIDDEN（客户端仍按列表下标寻址，剥离会让下标错位），
+        // 只下发 LOCKED 的锁标；HIDDEN 在抽卡阶段过滤 + 购买终审兜底。
+        boolean filterDaily = AccessFilters.shouldFilter(false);
         for (DailyShopEntry entry : account.dailyShop) {
             CompoundTag c = ShopNbt.saveStack(entry.stack, regs);
             entry.resolvePriceSpec().writeToParent(c, "priceSpec", "price");
@@ -1392,6 +1438,11 @@ public final class ShopManager {
             c.putInt("bought", entry.bought);
             // 需求 11：上限按物品下发，不再使用品质公用上限。
             c.putInt("limit", entry.limit);
+            if (filterDaily) {
+                AccessDecision decision = ShopAccessRegistry.evaluate(player, ShopScope.DAILY_SHOP,
+                        entry.sourceOfferId, entry.stack, false);
+                writeAccessLock(c, decision, regs);
+            }
             daily.add(c);
         }
         tag.put("dailyShop", daily);
@@ -1433,6 +1484,11 @@ public final class ShopManager {
             c.putInt("sold", entry.sold);
             // 需求 6/9：按物品下发可收购数量。
             c.putInt("limit", entry.limit);
+            if (filterDaily) {
+                AccessDecision decision = ShopAccessRegistry.evaluate(player, ShopScope.DAILY_BUYBACK,
+                        entry.sourceOfferId, entry.stack, false);
+                writeAccessLock(c, decision, regs);
+            }
             buyback.add(c);
         }
         tag.put("dailyBuyback", buyback);
@@ -1540,17 +1596,26 @@ public final class ShopManager {
 
         // ---- 购物城（新增模块）：按指纹增量下发 + 复用单份列表，彻底消除上万件商品开商店/动钱卡顿 ----
         boolean personalStock = Config.mallStockPersonal();
-        long mallHash = mallViewHash(data, player.getUUID(), personalStock);
+        long mallHash = mallViewHash(data, player, personalStock);
         Long prevMallHash = LAST_SENT_MALL_HASH.get(player.getUUID());
         tag.putBoolean("mallStockPersonal", personalStock);
         if (prevMallHash != null && prevMallHash == mallHash) {
             tag.putBoolean("mallUnchanged", true);
         } else {
             ListTag mallList = new ListTag();
+            // 购物城条目自带 index，剥离 HIDDEN 不会影响客户端寻址，因此这里直接不下发。
+            boolean filterMall = AccessFilters.shouldFilter(false);
             for (int i = 0; i < data.mallPool.size(); i++) {
                 MallItem item = data.mallPool.get(i);
+                AccessDecision decision = filterMall
+                        ? ShopAccessRegistry.evaluate(player, ShopScope.MALL, item.entryId, item.stack, false)
+                        : null;
+                if (decision != null && decision.state() == AccessState.HIDDEN) {
+                    continue;
+                }
                 CompoundTag c = item.saveForView(regs, player.getUUID(), personalStock);
                 c.putInt("index", i);
+                writeAccessLock(c, decision, regs);
                 mallList.add(c);
             }
             tag.put("mall", mallList);
@@ -1837,6 +1902,26 @@ public final class ShopManager {
     private static boolean broadcastPending;
 
     /**
+     * 让某个玩家的购物城货架指纹失效：下一次快照会重新下发完整货架（最新库存 + 最新数据）。
+     *
+     * <p>只在服务端主线程调用；{@code null} 表示所有在线玩家。这里**不立即发送**，只把全服快照标记为待发，
+     * 由 tick 末尾的 {@link #flushBroadcastSnapshots} 合并成一次静默重推。
+     */
+    public static void invalidateMallViews(@Nullable UUID viewerId) {
+        if (viewerId == null) {
+            LAST_SENT_MALL_HASH.clear();
+        } else {
+            LAST_SENT_MALL_HASH.remove(viewerId);
+        }
+        broadcastPending = true;
+    }
+
+    /** 让所有在线玩家的购物城货架指纹失效（见 {@link #invalidateMallViews}）。 */
+    public static void invalidateAllMallViews() {
+        invalidateMallViews(null);
+    }
+
+    /**
      * 静默地把最新快照推送给所有在线玩家，保证摊位等展示数据实时同步。
      *
      * <p>⚠ 不再立刻发送，只打一个标记，由 {@link #flushBroadcastSnapshots} 在本 tick 结束时统一发一次：
@@ -2085,6 +2170,62 @@ public final class ShopManager {
                 .withStyle(ChatFormatting.GREEN));
     }
 
+    // =========================================================== 访问策略
+
+    /** 抽卡候选过滤：HIDDEN 的条目不会进入当日列表；LOCKED 照常抽入，进店后标锁。 */
+    private static boolean hiddenFor(ServerPlayer player, ShopScope scope, ConfiguredOffer offer) {
+        if (player == null || offer == null || offer.stack == null || offer.stack.isEmpty()
+                || !ShopAccessRegistry.hasPolicies()) {
+            return false;
+        }
+        AccessDecision decision = ShopAccessRegistry.evaluate(player, scope, offer.entryId, offer.stack, false);
+        return !AccessFilters.playable(decision);
+    }
+
+    /**
+     * 购买/收购终审：HIDDEN 与 LOCKED 都必须拒绝，返回 true 表示已经提示并应停止结算。
+     *
+     * <p>1.20.1 这一版**不从每日列表里剥离 HIDDEN 条目**（避免列表下标与账号下标错位，客户端寻址是下一批的事），
+     * 所以在购买/收购这一步做终审兜底；HIDDEN 条目在抽卡阶段已经不会进入新列表。
+     */
+    private static boolean denyAccess(ServerPlayer player, ShopScope scope, String entryId, ItemStack stack) {
+        AccessDecision decision;
+        try {
+            decision = ShopAccessRegistry.evaluate(player, scope, entryId, stack, true);
+        } catch (Throwable error) {
+            // 访问策略自己已经吞异常，这里再兜一层，绝不让附属的异常卡住交易。
+            return false;
+        }
+        if (decision == null || decision.state() == AccessState.ALLOW) {
+            return false;
+        }
+        if (decision.state() == AccessState.LOCKED) {
+            notifyPlayer(player, Component.translatable("msg.module_shop.access_locked")
+                    .withStyle(ChatFormatting.RED));
+            Component reason = decision.lockReason();
+            if (reason != null) {
+                notifyPlayer(player, reason.copy().withStyle(ChatFormatting.GRAY));
+            }
+        } else {
+            notifyPlayer(player, Component.translatable("msg.module_shop.access_hidden")
+                    .withStyle(ChatFormatting.RED));
+        }
+        return true;
+    }
+
+    /** 锁定条目下发 accessLocked + lockReason（JSON 文本），客户端据此画锁标与悬浮原因。 */
+    private static void writeAccessLock(CompoundTag tag, @Nullable AccessDecision decision,
+            HolderLookup.Provider regs) {
+        if (tag == null || decision == null || decision.state() != AccessState.LOCKED) {
+            return;
+        }
+        tag.putBoolean("accessLocked", true);
+        String reason = AccessFilters.lockReasonJson(decision.lockReason(), regs);
+        if (reason != null && !reason.isBlank()) {
+            tag.putString("lockReason", reason);
+        }
+    }
+
     // =========================================================== 动作分发
 
     public static void handleAction(ServerPlayer player, CompoundTag tag) {
@@ -2105,6 +2246,13 @@ public final class ShopManager {
 
     private static void handleActionInner(ServerPlayer player, CompoundTag tag) {
         String action = tag.getString("action");
+        // 需求 13：购买/收购按请求号去重，网络重发或连点不会重复扣款；nonce = 0 的旧客户端照旧放行。
+        // 兼容边界（需如实披露）：旧客户端不携带 nonce，无法区分「重发包」与「用户连点两次」，
+        // 因此 nonce = 0 的路径只保证服务端终审（库存、余额），不保证天然只成交一次。
+        if (("buy_shop".equals(action) || "buy_mall".equals(action) || "sell_buyback".equals(action))
+                && RequestGuard.duplicate(player, tag)) {
+            return;
+        }
         if ("admin_auth_unlock".equals(action)) {
             adminAuthUnlock(player, tag);
             return;
@@ -2179,6 +2327,17 @@ public final class ShopManager {
             case "admin_shop_icon_set" -> adminShopIconSet(player, tag);
             case "admin_media_upload" -> adminMediaUpload(player, tag);
             case "cfg_open" -> cfgOpenUi(player);
+            // 跨存档商品配置：把全局镜像（上一次配置好的商品池）一键导入当前存档。
+            case "admin_sync_import" -> catalogSyncImport(player);
+            // 配置管理：给某份配置打星（主配置，全局唯一）。打星后所有目录改动都镜像写入它，
+            // 新世界/换存档时也以它为恢复来源——即整合包作者"锁定这一份"的语义。
+            case "cfg_set_primary" -> {
+                String primaryFile = tag.getString("file");
+                CatalogSync.setPrimary(primaryFile);
+                String shown = primaryFile == null || primaryFile.isBlank()
+                        ? "默认镜像文件" : primaryFile;
+                player.sendSystemMessage(Component.literal("§a[模块商店] 主配置已设为：" + shown));
+            }
             // 编辑布局里右键余额 → 改货币名称（空 = 恢复配置默认）
             case "admin_currency_set" -> adminCurrencySet(player, tag);
             // 商店设置 → 摊位：自动下架时间（永久 / 游戏时间 / 现实时间）
@@ -2689,6 +2848,9 @@ public final class ShopManager {
                 return;
             }
             DailyShopEntry entry = account.dailyShop.get(index);
+            if (denyAccess(player, ShopScope.DAILY_SHOP, entry.sourceOfferId, entry.stack)) {
+                return;
+            }
             // 需求 11：上限按物品计算，而不是同一品质的所有物品共用一个上限。
             int remaining = entry.limit - entry.bought;
             if (remaining <= 0) {
@@ -2776,6 +2938,9 @@ public final class ShopManager {
                 return;
             }
             MallItem item = data.mallPool.get(index);
+            if (denyAccess(player, ShopScope.MALL, item.entryId, item.stack)) {
+                return;
+            }
             // 「个人库存」或「每人永久限购」模式下 stock 是每个玩家各自的上限，可用量要减去这个人已经买走的。
             boolean personal = Config.mallStockPersonal();
             boolean usePersonal = personal || item.permanentLimit;
@@ -3991,6 +4156,9 @@ public final class ShopManager {
                 return;
             }
             DailyBuybackEntry entry = account.dailyBuyback.get(index);
+            if (denyAccess(player, ShopScope.DAILY_BUYBACK, entry.sourceOfferId, entry.stack)) {
+                return;
+            }
             PriceSpec entrySpec = entry.resolvePriceSpec();
             if (!entrySpec.isValid()) {
                 notifyPlayer(player, Component.translatable("msg.module_shop.invalid_price").withStyle(ChatFormatting.RED));
@@ -8621,9 +8789,38 @@ public final class ShopManager {
         if (!requireAdmin(player)) {
             return;
         }
+        // 换存档后第一次打开配置管理：如果本存档商品还是默认种子、而上一次的商品配置镜像还在，
+        // 就提示一句怎么一键导回来（免得服主以为配置丢了）。
+        if (cn.autoforged.module_shop.shop.CatalogSync.needsImportPrompt(player.server)) {
+            notifyPlayer(player, Component.translatable("msg.module_shop.catalog_sync_hint")
+                    .withStyle(ChatFormatting.YELLOW));
+        }
         CompoundTag out = new CompoundTag();
         out.putString("kind", "cfg_open_ui");
         cn.autoforged.module_shop.network.payload.ClientboundShopSyncPayload.send(player, out);
+    }
+
+    /**
+     * 管理员：把全局镜像（上一次商品配置）一键导入当前存档。
+     *
+     * <p>用于「换存档后商品没了」的补救：覆盖商品域（商店 / 收购 / 购物城 / 兑换），
+     * 不动玩家余额、拍卖、邮件等运行数据。
+     */
+    private static void catalogSyncImport(ServerPlayer player) {
+        if (!canEditAdmin(player)) {
+            return;
+        }
+        boolean ok = cn.autoforged.module_shop.shop.CatalogSync.importNow(player.server);
+        if (!ok) {
+            notifyPlayer(player, Component.translatable("msg.module_shop.catalog_sync_none")
+                    .withStyle(ChatFormatting.RED));
+            return;
+        }
+        data(player.server).setDirty();
+        sendSnapshot(player, "admin");
+        broadcastSnapshots(player.server);
+        notifyPlayer(player, Component.translatable("msg.module_shop.catalog_sync_imported")
+                .withStyle(ChatFormatting.GREEN));
     }
 
     private static void adminShopTitleSet(ServerPlayer player, CompoundTag tag) {
